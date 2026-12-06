@@ -6,7 +6,7 @@
 
 > Paragraphe de rappel, à coller tel quel dans le mémo.
 
-`zsh-layout -l NOM` ouvre une session tmux dont chaque fenêtre démarre dans son propre répertoire, d'après le fichier `~/.config/zsh-layouts/NOM.conf` (une ligne `numéro|nom|répertoire` par fenêtre). Il ne remplace pas `zsh-daily`, qui ouvre la session `main` dans le répertoire courant sans rien préparer. Si la session existe déjà, elle est **reprise telle quelle**, et depuis l'intérieur de tmux le script bascule vers la session au lieu d'imbriquer un second tmux. Au quotidien on passe par les alias `zsh-projets` (une fenêtre dans `~/projets`) et `zsh-cours` (deux fenêtres, dont `~/projets/cours_astro`). Les options utiles sont `-p` (profil zsh), `-D` (détacher un autre terminal resté connecté) et `-n` (préparer la session sans s'y rattacher).
+`zsh-layout -l NOM` ouvre une session tmux dont chaque fenêtre démarre dans son propre répertoire, d'après le fichier `~/.config/zsh-layouts/NOM.conf` (une ligne `numéro|nom|répertoire` par fenêtre, plus une ligne `default|répertoire` facultative pour les fenêtres ouvertes plus tard avec `prefix c`). Il ne remplace pas `zsh-daily`, qui ouvre la session `main` dans le répertoire courant sans rien préparer. Si la session existe déjà, elle est **reprise telle quelle**, et depuis l'intérieur de tmux le script bascule vers la session au lieu d'imbriquer un second tmux. Au quotidien on passe par les alias `zsh-projets` (une fenêtre dans `~/projets`) et `zsh-cours` (deux fenêtres, dont `~/projets/cours_astro`). Les options utiles sont `-p` (profil zsh), `-D` (détacher un autre terminal resté connecté) et `-n` (préparer la session sans s'y rattacher).
 
 ---
 
@@ -21,9 +21,9 @@ Dispositions fournies (dans `~/.config/zsh-layouts/`) :
 | Disposition | Alias         | Session   | Fenêtres                                          |
 | ----------- | ------------- | --------- | ------------------------------------------------- |
 | `projets`   | `zsh-projets` | `projets` | 1 `projets` → `~/projets`                         |
-| `cours`     | `zsh-cours`   | `cours`   | 1 `projets` → `~/projets`, 2 `astro` → `~/projets/cours_astro` |
+| `cours`     | `zsh-cours`   | `cours`   | 1 `astro` → `~/projets/cours_astro`, 2 `projets` → `~/projets` ; `default` → `~/projets` |
 
-La première fenêtre du fichier est celle affichée à l'arrivée dans la session.
+La première fenêtre du fichier est celle affichée à l'arrivée dans la session. Le répertoire des fenêtres ouvertes ensuite à la main (`prefix c`) est celui de la directive `default` ; sans elle, c'est celui de la première fenêtre.
 
 Il se distingue de ses voisins :
 
@@ -38,11 +38,13 @@ Il se distingue de ses voisins :
 
 ```
 # ~/.config/zsh-layouts/cours.conf
-1|projets|~/projets
-2|astro|~/projets/cours_astro
+default|~/projets
+1|astro|~/projets/cours_astro
+2|projets|~/projets
 ```
 
 - Une ligne par fenêtre : `numéro|nom|répertoire`.
+- Une ligne `default|répertoire` facultative (une seule, à n'importe quelle place) : répertoire des fenêtres ouvertes plus tard à la main. Elle ne crée aucune fenêtre. Sans elle, ces fenêtres s'ouvrent dans le répertoire de la première fenêtre du fichier.
 - Les lignes vides et celles qui commencent par `#` sont ignorées.
 - Un `~` ou `~/` initial est remplacé par `$HOME` ; rien d'autre n'est développé (ni `$VAR`, ni commande).
 - Le nom et le répertoire ne doivent pas contenir `|`. Les numéros doivent être uniques.
@@ -57,7 +59,7 @@ Il se distingue de ses voisins :
 | `tmux` ≥ 3.2 | Profil transmis par `-e` à un serveur déjà lancé (voir plus bas)  | `tmux -V`        |
 | `zsh`        | Shell lancé dans les fenêtres (`default-shell` de `.tmux.conf`)   | `zsh --version`  |
 
-Le fichier `~/.config/zsh-layouts/NOM.conf` et tous les répertoires qu'il cite doivent exister : le script s'arrête sinon, avant de créer quoi que ce soit. `~/.config` est remplacé par `$XDG_CONFIG_HOME` s'il est défini. Aucun droit administrateur n'est requis.
+Le fichier `~/.config/zsh-layouts/NOM.conf` et tous les répertoires qu'il cite (y compris celui de `default`) doivent exister : le script s'arrête sinon, avant de créer quoi que ce soit. `~/.config` est remplacé par `$XDG_CONFIG_HOME` s'il est défini. Aucun droit administrateur n'est requis.
 
 ---
 
@@ -117,8 +119,8 @@ Relancée, la même commande répond :
 Dans la session, `tmux list-windows` donne :
 
 ```
-1: projets* (1 panes) [80x24] [layout b25d,80x24,0,0,0] @0 (active)
-2: astro- (1 panes) [80x24] [layout b25e,80x24,0,0,1] @1
+1: astro* (1 panes) [80x24] [layout b25d,80x24,0,0,0] @0 (active)
+2: projets- (1 panes) [80x24] [layout b25e,80x24,0,0,1] @1
 ```
 
 Disposition inconnue (la liste des fichiers présents est donnée) :
@@ -147,10 +149,12 @@ Disposition inconnue (la liste des fichiers présents est donnée) :
 parse_args          →  options ; validation des noms de disposition, de profil, de session
 check_prerequisites →  tmux présent, profil existant
 main                →  has-session ? reprise : load_layout, check_directories, create_session
-load_layout         →  lit NOM.conf dans le tableau WINDOWS, ligne par ligne, en validant
-check_directories   →  chaque répertoire de WINDOWS existe
-create_session      →  new-session -d (première fenêtre) puis new-window par entrée suivante,
-                       renumérotation, select-window ; rollback_die en cas d'échec
+load_layout         →  lit NOM.conf : WINDOWS (fenêtres) et DEFAULT_DIR (directive default),
+                       ligne par ligne, en validant
+check_directories   →  chaque répertoire de WINDOWS et DEFAULT_DIR existent
+create_session      →  new-session -d -c (default ou 1re fenêtre), renumérotation, respawn-window
+                       si default ≠ 1re fenêtre, puis new-window par entrée suivante,
+                       select-window ; rollback_die en cas d'échec
 attach_session      →  switch-client (depuis tmux) ou exec attach-session
 ```
 
@@ -180,7 +184,10 @@ Une session existante est reprise telle quelle, donc `load_layout` n'est pas app
 Pas de `eval` ni de `$VAR` : un fichier de disposition est de la donnée, jamais du code exécuté.
 
 **`-c` sur chaque fenêtre, et non sur la session seule**
-`new-session -c` fixe aussi le répertoire de départ des futures fenêtres, mais seulement à la création. Chaque `new-window` reçoit son propre `-c` : la disposition ne dépend pas de ce défaut, et les fenêtres ouvertes plus tard à la main (`prefix c`) héritent du répertoire de la première.
+`new-session -c` fixe aussi le répertoire de départ des futures fenêtres, mais seulement à la création. Chaque `new-window` reçoit son propre `-c` : la disposition ne dépend pas de ce défaut.
+
+**Directive `default` : `new-session -c` + `respawn-window -c`**
+tmux (3.4) n'a plus d'option `default-path` : le répertoire des fenêtres ouvertes à la main est celui passé à `new-session -c`, lié à la première fenêtre. Pour le dissocier, le script crée la session avec `-c "$DEFAULT_DIR"`, puis, si ce répertoire diffère de celui de la première fenêtre, relance le shell de cette fenêtre (tout juste créée, donc vide) avec `respawn-window -k -c`. Le répertoire de la session (`#{session_path}`) n'est pas modifié par le `respawn-window`. Sans `default`, le comportement historique est conservé : la session prend le répertoire de la première fenêtre, sans `respawn-window`. Le profil `ZSH_PROFILE` reste celui de la session, que le shell relancé hérite comme les autres fenêtres.
 
 **Vérification préalable des répertoires**
 Avec un `-c` pointant vers un répertoire inexistant, tmux retombe silencieusement sur `$HOME` : la session « réussirait » avec une fenêtre au mauvais endroit.
@@ -244,6 +251,7 @@ tmux send-keys -t "=${SESSION}:1" 'git status' Enter
 ### Notes de maintenance
 
 - **Pas de synchronisation avec la disposition** : une session existante est reprise sans vérification. Modifier un fichier `.conf` ne change donc rien tant que la session n'est pas fermée (`tmux kill-session -t cours`).
+- **`default` seulement à la création** : comme le reste du fichier, il est ignoré pour une session déjà ouverte. Le répertoire d'une session existante se change avec `tmux attach-session -c RÉP`.
 - **Profil d'une session reprise** : il reste celui de la création, comme avec `zenv` ; `-p` n'a d'effet qu'à la création.
 - **Logique dupliquée avec `zenv.sh`** : `tmux_has_env_flag` et la séquence reprise / bascule existent dans les deux fichiers.
 - **Nom de session et profil** : validés par expression régulière avant tout appel à tmux, qui interdit de toute façon `.` et `:` dans un nom de session.

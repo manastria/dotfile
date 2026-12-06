@@ -31,9 +31,14 @@
 #     le répertoire est remplacé par $HOME. Le nom et le répertoire ne doivent
 #     pas contenir « | ».
 #
+#     Une ligne « default|répertoire » (facultative, une seule) fixe le
+#     répertoire des fenêtres ouvertes plus tard à la main (prefix c). Sans
+#     elle, c'est le répertoire de la première fenêtre de la disposition.
+#
 #         # ~/.config/zsh-layouts/cours.conf
-#         1|projets|~/projets
-#         2|astro|~/projets/cours_astro
+#         default|~/projets
+#         1|astro|~/projets/cours_astro
+#         2|projets|~/projets
 #
 # OPTIONS
 #     -l, --layout NOM       Disposition à ouvrir (obligatoire) : nom d'un
@@ -142,6 +147,17 @@ parse_args() {
 # -----------------------------------------------------------------------------
 # Une entrée par fenêtre : « numéro|nom|répertoire », remplie par load_layout.
 WINDOWS=()
+# Répertoire des fenêtres ouvertes à la main (directive « default| »), ou vide.
+DEFAULT_DIR=""
+
+# Remplace un « ~ » ou « ~/ » initial par $HOME (rien d'autre n'est développé).
+expand_tilde() {
+    case "$1" in
+        "~")   echo "$HOME" ;;
+        "~/"*) echo "${HOME}/${1#"~/"}" ;;
+        *)     echo "$1" ;;
+    esac
+}
 
 list_layouts() {
     local f names=()
@@ -168,6 +184,17 @@ load_layout() {
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" || "$line" == \#* ]] && continue
 
+        # Directive « default|répertoire » : pas de numéro, donc pas une fenêtre.
+        if [[ "$line" == default\|* ]]; then
+            dir="${line#default|}"
+            [[ -z "$DEFAULT_DIR" ]] \
+                || die "${file}:${lineno} : directive « default » en double."
+            [[ -n "$dir" && "$dir" != *"|"* ]] \
+                || die "${file}:${lineno} : attendu « default|répertoire »."
+            DEFAULT_DIR="$(expand_tilde "$dir")"
+            continue
+        fi
+
         IFS='|' read -r num name dir <<< "$line"
         [[ "$num" =~ ^[0-9]+$ ]] \
             || die "${file}:${lineno} : numéro de fenêtre invalide : « ${num} »."
@@ -180,11 +207,7 @@ load_layout() {
         seen+="${num} "
 
         # Seul le « ~ » initial est développé (pas de $VAR ni de commande).
-        case "$dir" in
-            "~")   dir="$HOME" ;;
-            "~/"*) dir="${HOME}/${dir#"~/"}" ;;
-        esac
-        WINDOWS+=("${num}|${name}|${dir}")
+        WINDOWS+=("${num}|${name}|$(expand_tilde "$dir")")
     done < "$file"
 
     [[ "${#WINDOWS[@]}" -gt 0 ]] || die "${file} : aucune fenêtre définie."
@@ -214,6 +237,8 @@ check_directories() {
         dir="${entry##*|}"
         [[ -d "$dir" ]] || die "Répertoire introuvable : ${dir}"
     done
+    [[ -z "$DEFAULT_DIR" || -d "$DEFAULT_DIR" ]] \
+        || die "Répertoire « default » introuvable : ${DEFAULT_DIR}"
 }
 
 # Vrai si tmux >= 3.2 : new-session accepte alors -e VAR=val, qui fixe le profil
@@ -249,10 +274,10 @@ create_session() {
         dir="${rest#*|}"
 
         if [[ "$first" -eq 1 ]]; then
-            # -d : crée sans s'attacher. -c : répertoire de la fenêtre, et
-            # répertoire de départ par défaut des fenêtres suivantes (écrasé
-            # ci-dessous par -c de chaque new-window).
-            new_args=(new-session -d -s "$SESSION" -n "$name" -c "$dir")
+            # -d : crée sans s'attacher. -c : répertoire de la session, c'est-
+            # à-dire celui des fenêtres ouvertes plus tard à la main. C'est
+            # « default » s'il est défini, sinon celui de la première fenêtre.
+            new_args=(new-session -d -s "$SESSION" -n "$name" -c "${DEFAULT_DIR:-$dir}")
             tmux_has_env_flag && new_args+=(-e "ZSH_PROFILE=${PROFILE}")
             # ZSH_PROFILE en préfixe : suffit au premier démarrage du serveur
             # tmux ; -e couvre le cas d'un serveur déjà lancé.
@@ -265,6 +290,15 @@ create_session() {
             if [[ "$first_index" != "$num" ]]; then
                 tmux move-window -s "=${SESSION}:${first_index}" -t "=${SESSION}:${num}" \
                     || rollback_die "Renumérotation de la fenêtre '${name}' impossible."
+            fi
+
+            # new-session ne dissocie pas le répertoire de la session de celui
+            # de sa première fenêtre : si « default » diffère, on relance le
+            # shell de cette fenêtre (encore vide) dans le bon répertoire. Le
+            # répertoire de la session, lui, n'est pas modifié.
+            if [[ -n "$DEFAULT_DIR" && "$DEFAULT_DIR" != "$dir" ]]; then
+                tmux respawn-window -k -t "=${SESSION}:${num}" -c "$dir" \
+                    || rollback_die "Répertoire de la fenêtre '${name}' impossible à fixer."
             fi
             first=0
             FIRST_WINDOW="$num"
