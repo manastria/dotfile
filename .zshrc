@@ -1,6 +1,17 @@
 # -*- mode: shell-script -*-
 
+# Sélection du profil : ZSH_PROFILE (env) prioritaire, puis le sentinel
+# ~/.zsh-profile (écrit par set-default-shell.sh), puis rétrocompatibilité
+# avec l'ancien sentinel ~/.zsh-light, puis "base" par défaut.
+if [[ -z "${ZSH_PROFILE}" ]]; then
+    if [[ -f "${HOME}/.zsh-profile" ]]; then
+        ZSH_PROFILE="$(<"${HOME}/.zsh-profile")"
+    elif [[ -f "${HOME}/.zsh-light" ]]; then
+        ZSH_PROFILE="light"
+    fi
+fi
 ZSH_PROFILE="${ZSH_PROFILE:-base}"
+export ZSH_PROFILE
 
 #export TERM=xterm-256color
 
@@ -14,39 +25,30 @@ fi
 
 
 case $ZSH_PROFILE in
-  omz)
-    # Path to your oh-my-zsh installation.
-    source "${HOME}/.zsh/activate.zsh"
-    ;;
-  omzp10*)
-    # Path to your oh-my-zsh installation.
-    ZSH_THEME="powerlevel10k/powerlevel10k"
-    source "${HOME}/.zsh/activate.zsh"
+  light)
+    source "${HOME}/.zsh/config/zshrc.light"
     ;;
   base)
     source "${HOME}/.zsh/config/zshrc.base"
     ;;
+  omz)
+    source "${HOME}/.zsh/activate.zsh"
+    ;;
+  omz-ascii)
+    ZSH_THEME="omz-ascii"
+    source "${HOME}/.zsh/activate.zsh"
+    ;;
   *)
+    # Convention : ZSH_PROFILE = suffixe du fichier p10k
+    # Ex: ZSH_PROFILE=simple → .zsh/powerlevel10k/p10k.zsh.simple
+    ZSH_THEME="powerlevel10k/powerlevel10k"
+    source "${HOME}/.zsh/activate.zsh"
+    local pfile="${HOME}/.zsh/powerlevel10k/p10k.zsh.${ZSH_PROFILE}"
+    if [[ -f ${pfile} ]]; then
+      source ${pfile}
+    fi
     ;;
 esac
-
-
-if [[ $ZSH_THEME =~ '.*powerlevel10k.*' ]]; then
-  case $ZSH_PROFILE in
-    omzp10)
-      PFILE=${HOME}/.zsh/powerlevel10k/p10k.zsh.powerline
-      [[ ! -f ${PFILE} ]] || source ${PFILE}
-      ;;
-    omzp10s)
-      PFILE=${HOME}/.zsh/powerlevel10k/p10k.zsh.simple
-      [[ ! -f ${PFILE} ]] || source ${PFILE}
-      ;;
-    omzp10writer)
-      PFILE=${HOME}/.zsh/powerlevel10k/p10k.zsh.writer
-      [[ ! -f ${PFILE} ]] || source ${PFILE}
-      ;;
-  esac
-fi
 
 
 #
@@ -69,3 +71,12 @@ fi
 
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
+
+# Chargement des scripts spécifiques à WSL (à la fin pour écraser la config Linux)
+if [[ -n "${WSL_DISTRO_NAME}" ]] || grep -qi microsoft /proc/version 2>/dev/null; then
+  if [ -d "$HOME/.shellrc/wsl.d" ]; then
+    for file in "$HOME"/.shellrc/wsl.d/*.sh; do
+      [ -f "$file" ] && source "$file"
+    done
+  fi
+fi

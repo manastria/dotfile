@@ -14,6 +14,18 @@ if [[ $- != *i* ]] ; then
   return
 fi
 
+# Lancer zsh automatiquement s'il est disponible et que le fichier sentinel ~/.zsh-force existe.
+# command -v plutôt qu'un chemin en dur : selon la distribution, zsh est en
+# /bin ou en /usr/bin, et un test sur /bin/zsh seul rendrait le sentinel inerte.
+if [ -f "$HOME/.zsh-force" ]; then
+    _zsh_bin="$(command -v zsh 2>/dev/null)"
+    if [ -x "$_zsh_bin" ]; then
+        export SHELL="$_zsh_bin"
+        exec "$_zsh_bin" -l
+    fi
+    unset _zsh_bin
+fi
+
 # Source global definitions
 if [ -f /etc/bashrc ]; then
 	 . /etc/bashrc
@@ -29,6 +41,9 @@ xterm*|rxvt*)
     ;;
 esac
 
+
+# Ajout du répertoire pour le répertoire bin perso
+export PATH=$PATH:${HOME}/bin:${HOME}/.local/bin
 
 # load all files from .shell/bashrc.d directory
 if [ -d "$HOME"/.shellrc/bashrc.d ]; then
@@ -111,9 +126,6 @@ if ! shopt -oq posix; then
   fi
 fi
 
-# Ajout du répertoire pour le répertoire bin perso
-export PATH=$PATH:${HOME}/bin:${HOME}/.local/bin
-
 # Ajout du répertoire pour 'sl'
 export PATH=$PATH:/usr/games
 
@@ -148,6 +160,15 @@ path_clean() {
 
 # Nettoyer PATH à chaque ouverture de shell interactif
 path_clean
+
+# Chargement des scripts spécifiques à WSL (à la fin pour écraser la config Linux)
+if [[ -n "${WSL_DISTRO_NAME}" ]] || grep -qi microsoft /proc/version 2>/dev/null; then
+  if [ -d "$HOME/.shellrc/wsl.d" ]; then
+    for file in "$HOME"/.shellrc/wsl.d/*.sh; do
+      [ -f "$file" ] && source "$file"
+    done
+  fi
+fi
 
 # Retourne toujours un code de sortie 0
 return 0 2>/dev/null || true

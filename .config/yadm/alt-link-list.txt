@@ -1,3 +1,7 @@
 .vscode
 .editorconfig
 .gitignore
+docs
+CLAUDE.md
+README.md
+.claude

@@ -1,0 +1,28 @@
+[[groupe]]
+nom = "communs"
+paquets = [
+    "curl",
+    "age",
+    "tcpdump"
+]
+
+
+[[groupe]]
+nom = "graphiques"
+si = { bureau = ["kubuntu", "xubuntu", "lubuntu", "ubuntu"] }
+paquets = [
+    "terminator",
+    "wireshark",
+    "tshark"
+]
+
+[[groupe]]
+nom = "xubuntu"
+si = { bureau = ["xubuntu"] }
+paquets = [
+    "xfce4-goodies", 
+    "xfce4-goodies",
+    "atril",
+    "mousepad"
+]
+

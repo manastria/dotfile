@@ -1,8 +1,0 @@
-{
-    "editor.insertSpaces": false,
-    "git.ignoreSubmodules": true,
-    "git.detectSubmodules": false,
-    "files.exclude": {
-        "**/.zsh/oh-my-zsh": true
-    }
-}
