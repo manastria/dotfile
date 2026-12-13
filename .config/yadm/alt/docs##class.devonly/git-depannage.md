@@ -58,7 +58,7 @@ Alias définis (liste également affichée par `gaide`) :
 
 ```bash
 # Chargement distant (dépôt public) :
-. <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/main/.shellrc/depannage/git-depannage.sh)
+. <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/master/.shellrc/depannage/git-depannage.sh)
 
 # Chargement local (sur ma machine) :
 . ~/.shellrc/depannage/git-depannage.sh
@@ -77,7 +77,7 @@ gaide
 
 ```bash
 # Sur le poste de l'étudiant : charger les alias
-. <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/main/.shellrc/depannage/git-depannage.sh)
+. <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/master/.shellrc/depannage/git-depannage.sh)
 
 # L'étudiant est « bloqué » : comprendre la situation en une commande
 gdiag

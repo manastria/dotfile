@@ -5,7 +5,7 @@
 #     git-depannage.sh — raccourcis Git et commande de diagnostic, sans toucher à la configuration
 #
 # SYNOPSIS
-#     . <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/main/.shellrc/depannage/git-depannage.sh)
+#     . <(curl -fsSL https://raw.githubusercontent.com/manastria/dotfile/master/.shellrc/depannage/git-depannage.sh)
 #     . ~/.shellrc/depannage/git-depannage.sh
 #     gdiag [N]        gdiag -h
 #     gaide
