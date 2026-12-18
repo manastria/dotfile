@@ -9,6 +9,9 @@
 #   /chemin/projet|autre-nom    nom imposé sur la clé (séparateur : barre verticale)
 #   !/chemin/motif              exclusion, motif glob, valable où qu'elle soit écrite
 #   @/chemin/motif              chiffrement, motif glob, valable où qu'il soit écrit
+#   +/chemin/projet/dossier     réintégration, motif glob : ce dossier est sauvegardé
+#                               avec tout son contenu malgré la liste d'artefacts
+#                               exclus (vendor, dist, node_modules…)
 #
 # Le « ~ » de tête est développé. Le nom sur la clé est par défaut le nom de
 # base du répertoire ; deux projets homonymes sont désambiguïsés par le nom
@@ -19,6 +22,12 @@
 # être ramené par une autre ligne. Un motif « @ » sans projet correspondant
 # arrête le script avant toute copie : une faute de frappe laisserait partir en
 # clair le projet à protéger. Une exclusion « ! » l'emporte sur « @ ».
+#
+# « + » ne liste pas le projet non plus. Il désigne un dossier à l'intérieur d'un
+# projet, réintégré avec tout ce qu'il contient, y compris un dist/ ou un
+# node_modules/ que la liste écarterait ailleurs. Il ne vaut que pour ce projet :
+# le vendor d'un autre reste exclu. Une faute de frappe est signalée, sans rien
+# bloquer. Un chemin sous un dossier lui-même exclu (dist/x) n'est pas pris en compte.
 
 # --- Projets Linux ------------------------------------------------------------
 ~/projets/*
@@ -29,6 +38,10 @@
 # Données personnelles : archive chiffrée pour les clés publiques listées dans
 # ~/.config/backup-projets/destinataires.txt.
 #@~/projets/etud-liste
+
+# Code tiers embarqué dans un vendor/ : indispensable au projet, donc sauvegardé
+# malgré l'exclusion habituelle de « vendor ».
+#+~/projets/diaporamas/vendor
 
 # --- Projets Windows, vus depuis WSL ------------------------------------------
 # Lecture à travers un montage 9p : compter dix fois plus lent qu'un projet

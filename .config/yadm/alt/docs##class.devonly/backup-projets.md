@@ -8,7 +8,7 @@
 
 > Paragraphe de rappel, à coller tel quel dans le mémo.
 
-`backup-projets.sh` recopie sur une clé USB tous les projets listés dans `~/.config/backup-projets/projets.conf` — c'est le dernier geste avant d'éteindre : si un commit n'a pas été poussé, ou pas même fait, le travail est malgré tout sur la clé pour le cours du lendemain. La copie est un **miroir incrémental** : seuls les fichiers modifiés depuis la veille sont transférés, les `.git` sont conservés et les `node_modules`, `.venv`, `target` et consorts sont écartés comme le fait `pack-project.sh`. Contrairement à ce dernier, le résultat n'est pas une archive mais une arborescence directement ouvrable depuis n'importe quel poste de la salle, et clonable par un `git clone` depuis la clé ; seuls font exception les projets marqués `@` dans la configuration, ceux qui contiennent des données personnelles, qui partent en archive chiffrée par `age` et jamais en clair. Chaque projet est aussi inspecté côté Git, **sans accès réseau**, pour signaler dans le récapitulatif ce qui n'a pas été publié. La clé est reconnue à un fichier marqueur déposé une fois pour toutes par `--init`, ce qui la rend insensible à la lettre de lecteur attribuée par Windows ; le script refuse par ailleurs d'écrire sur un `/mnt/<lettre>` que WSL n'a pas monté, ou monté sans `uid=`, deux pièges classiques qui, l'un, remplit le disque virtuel sans rien déposer sur la clé, l'autre, fait tout recopier à chaque passe. Au quotidien, deux options suffisent : `--dry-run` pour vérifier avant, et `--archive` pour ajouter un instantané `.tar.zst` horodaté quand on veut pouvoir revenir en arrière.
+`backup-projets.sh` recopie sur une clé USB tous les projets listés dans `~/.config/backup-projets/projets.conf` — c'est le dernier geste avant d'éteindre : si un commit n'a pas été poussé, ou pas même fait, le travail est malgré tout sur la clé pour le cours du lendemain. La copie est un **miroir incrémental** : seuls les fichiers modifiés depuis la veille sont transférés, les `.git` sont conservés et les `node_modules`, `.venv`, `target`, `vendor` et consorts sont écartés comme le fait `pack-project.sh`, sauf un répertoire que l'on réintègre par une ligne `+` de la configuration (un `vendor/` qui embarque du code tiers, par exemple). Contrairement à ce dernier, le résultat n'est pas une archive mais une arborescence directement ouvrable depuis n'importe quel poste de la salle, et clonable par un `git clone` depuis la clé ; seuls font exception les projets marqués `@` dans la configuration, ceux qui contiennent des données personnelles, qui partent en archive chiffrée par `age` et jamais en clair. Chaque projet est aussi inspecté côté Git, **sans accès réseau**, pour signaler dans le récapitulatif ce qui n'a pas été publié. La clé est reconnue à un fichier marqueur déposé une fois pour toutes par `--init`, ce qui la rend insensible à la lettre de lecteur attribuée par Windows ; le script refuse par ailleurs d'écrire sur un `/mnt/<lettre>` que WSL n'a pas monté, ou monté sans `uid=`, deux pièges classiques qui, l'un, remplit le disque virtuel sans rien déposer sur la clé, l'autre, fait tout recopier à chaque passe. Au quotidien, deux options suffisent : `--dry-run` pour vérifier avant, et `--archive` pour ajouter un instantané `.tar.zst` horodaté quand on veut pouvoir revenir en arrière.
 
 ---
 
@@ -36,6 +36,8 @@ Ce que le script fait, projet par projet :
 Un projet contenant des **données personnelles** se marque `@` dans la configuration. L'étape 2 est alors remplacée : aucun miroir, mais une archive unique `<clé>/backup-projets/chiffre/<nom>.tar.zst.age`, produite directement depuis la source et chiffrée par `age` pour une clé publique. Une clé perdue ne révèle donc que le nom du projet, la taille de l'archive et sa date. En échange, les fichiers ne s'ouvrent plus directement depuis la clé, et l'archive est réécrite en entier à chaque passe.
 
 Si le chiffrement est impossible — `age` absent, clé publique introuvable ou invalide — le projet passe en `ÉCHEC`. Il n'est **jamais** copié en clair, et les autres projets partent normalement.
+
+Les **artefacts de développement** (`node_modules`, `.venv`, `target`, `dist`, `vendor`…) ne sont pas recopiés : ils se reconstruisent, et ils pèsent lourd. La liste est celle de `pack-project.sh` et vaut pour tous les projets. Quand l'un de ces noms désigne en réalité du code que le projet ne sait pas reconstruire — un `vendor/` qui embarque reveal.js, KaTeX et leurs polices, par exemple —, une ligne `+` de la configuration réintègre ce répertoire **avec tout son contenu**, y compris un `dist/` ou un `node_modules/` que la liste écarterait ailleurs. L'exception est propre au projet qui contient le chemin : le `vendor` d'un autre projet reste exclu.
 
 Les **liens symboliques cassés** de la source ne font pas échouer la sauvegarde. Ils sont exclus et signalés dans le récapitulatif : un lien mort ne contient aucune donnée, il n'y a rien à sauvegarder et rien à perdre.
 
@@ -116,10 +118,21 @@ Une entrée par ligne, `#` pour les commentaires :
 | `/chemin/projet\|autre-nom` | impose le nom du répertoire sur la clé |
 | `!/chemin/motif` | exclusion (motif glob), valable où qu'elle soit écrite dans le fichier |
 | `@/chemin/motif` | chiffrement (motif glob), valable où qu'il soit écrit dans le fichier |
+| `+/chemin/projet/sous/dossier` | réintégration (motif glob) d'un répertoire ou d'un fichier du projet, avec tout son contenu, malgré la liste d'artefacts exclus |
 
 Le `~` de tête est développé ; rien d'autre ne l'est, le fichier n'étant jamais évalué par le shell. Il n'y a donc rien à échapper : `/mnt/f/Cisco Activités` s'écrit tel quel, alors que `/mnt/f/Cisco\ Activités` désignerait un dossier contenant réellement une barre oblique inverse. Les lignes nommées sont traitées avant les globs, si bien qu'un nom explicite l'emporte sur le nom déduit du glob qui ramènerait le même répertoire.
 
 Une ligne `@` ne **liste** pas le projet : elle change la façon de sauvegarder un projet ramené par une autre ligne, typiquement `~/projets/*`. Si aucun projet ne correspond, le script s'arrête en code `2` avant toute copie, car une faute de frappe laisserait partir en clair le projet à protéger. Une exclusion `!` l'emporte sur `@`.
+
+Une ligne `+` ne **liste** pas non plus le projet. Elle désigne un répertoire (ou un fichier) **à l'intérieur** d'un projet ramené par une autre ligne : `+~/projets/diaporamas/vendor` réintègre le `vendor/` situé à la racine de `diaporamas`, mais ni `app/vendor`, ni le `vendor` d'un autre projet. Le motif est un glob : `+~/projets/*/vendor` réintègre le `vendor` de chaque projet qui en possède un. Elle vaut aussi pour un projet `@`, dont l'archive chiffrée contiendra alors ce répertoire.
+
+Trois cas sont signalés par un avertissement, sans rien bloquer, et l'exception est alors sans effet :
+
+- un chemin introuvable, ou un glob sans correspondance ;
+- un chemin qui n'est dans aucun projet listé (ou dans un projet exclu par `!`) ;
+- un chemin situé **sous** un répertoire lui-même exclu, comme `+~/projets/x/dist/keep` puisque `dist` est écarté. Seul le répertoire désigné est réintégré, jamais ses parents.
+
+Contrairement à une marque `@` sans correspondance, une faute de frappe sur une ligne `+` ne fait partir aucune donnée en clair : elle laisse seulement un répertoire absent de la clé, et l'avertissement revient à chaque passe.
 
 ### Exemples d'utilisation
 
@@ -167,6 +180,32 @@ cours_astro  OK         publié                     0 fichier(s), 0,0o
 ```
 
 La colonne `DÉTAIL` porte le différentiel réellement transféré : `0 fichier(s)` signifie que la sauvegarde de la veille était déjà à jour. Le temps n'est affiché qu'au-delà de cinq secondes.
+
+Réintégrer un `vendor/` qui contient du code tiers embarqué, ici reveal.js, KaTeX et leurs polices. Configuration :
+
+```text
+~/projets/*
++~/projets/diaporamas/vendor
+```
+
+Sortie réelle (passe sans `-q`, puis tableau final) ; la ligne `Réintégré` apparaît pour chaque projet concerné, en simulation comme en passe réelle :
+
+```text
+[INFO]      diaporamas  ←  /home/jpdemory/projets/diaporamas
+[INFO]      Réintégré     : vendor
+
+PROJET      COPIE       GIT  DÉTAIL
+-----------------------------------------------------
+diaporamas  OK          -    730 fichier(s), 12,1Mio
+```
+
+Les trois avertissements possibles d'une ligne `+` (chemin introuvable, glob sans correspondance, chemin sous un répertoire exclu), affichés avant le début de la sauvegarde :
+
+```text
+[ATTENTION] « +/home/jpdemory/projets/diaporamas/dist/keep » est sous « dist », lui-même exclu : sans effet.
+[ATTENTION] « +/home/jpdemory/projets/diaporamas/vendr » est introuvable : sans effet.
+[ATTENTION] Aucune correspondance pour « +/home/jpdemory/projets/*/inexistant ».
+```
 
 Le piège le plus coûteux, sous WSL — la clé est branchée, Windows lui a donné la lettre `H:`, mais WSL ne l'a pas montée. `/mnt/h` n'est alors qu'un répertoire vide du disque virtuel :
 
@@ -364,9 +403,9 @@ L'état Git n'entre **pas** dans le code de retour : un projet non publié est u
 1. `parse_args` puis `check_not_root` — le refus de root vient avant tout le reste, y compris `--init`.
 2. `init_dest` et sortie immédiate si `--init` a été demandé.
 3. `check_deps` — `rsync` et `numfmt` sont obligatoires ; l'absence de `git` dégrade silencieusement vers `-G`, celle de `zstd` n'est fatale qu'avec `-a`.
-4. `load_config` → `resolve_projects` — lecture du fichier vers `SPEC_PATH`/`SPEC_LABEL`/`EXCLUDE_PATTERNS`/`ENCRYPT_PATTERNS`, puis résolution des globs et des collisions de noms vers `PROJ_PATH`/`PROJ_LABEL`. `check_encrypt_patterns` contrôle les marques `@` sur la liste complète, avant le filtrage `--only`.
+4. `load_config` → `resolve_projects` — lecture du fichier vers `SPEC_PATH`/`SPEC_LABEL`/`EXCLUDE_PATTERNS`/`ENCRYPT_PATTERNS`/`INCLUDE_PATTERNS`, puis résolution des globs et des collisions de noms vers `PROJ_PATH`/`PROJ_LABEL`. `check_encrypt_patterns` contrôle les marques `@`, et `resolve_includes` développe les lignes `+` vers `INCLUDE_PATHS`, tous deux sur la liste complète, avant le filtrage `--only`.
 5. `check_encryption` → `prepare_dest` → `setup_workdir` — état du chiffrement dans `HAS_ENCRYPTED`/`CRYPT_ERROR`, détection ou validation de la destination, sonde de liens symboliques, contrôle d'espace, répertoire temporaire avec `trap`.
-6. Boucle sur les projets : `git_state`, puis `encrypt_project` et `snapshot_encrypted` pour un projet `@`, `sync_project` et `archive_project` pour les autres, accumulation dans les tableaux `R_*` ; puis `render_table`, `write_report`, `warn_orphans`, `warn_clear_copies` et calcul du code de sortie.
+6. Boucle sur les projets : `git_state`, `build_filter` (écrit le filtre rsync du projet dans `FILTER_FILE`), puis `encrypt_project` — qui appelle `list_source_files` — et `snapshot_encrypted` pour un projet `@`, `sync_project` et `archive_project` pour les autres, accumulation dans les tableaux `R_*` ; puis `render_table`, `write_report`, `warn_orphans`, `warn_clear_copies` et calcul du code de sortie.
 
 Les fonctions d'analyse communiquent par variables globales (`CUR_STATE`, `CUR_DETAIL`, `GIT_LABEL`, `GIT_SEV`) : une fonction bash ne rend qu'un entier, et sérialiser un tuple à travers `stdout` obligerait à re-parser une chaîne à chaque appel. C'est la convention déjà retenue par [`git-check-sync.sh`](../.local/bin/git-check-sync.sh).
 
@@ -397,13 +436,33 @@ Encore faut-il ne pas crier au loup : un glob `~/projets/*` finit toujours par r
 
 **Archive complète plutôt que miroir chiffré.** L'archive est réécrite en entier à chaque passe. C'est accepté parce que les projets concernés sont petits : 1,2 s mesurée pour `etud-liste` et `assiduite` réunis, de `ext4` vers une clé USB. Le coût ne deviendrait gênant que sur un projet de plusieurs giga-octets (voir *Points d'extension*).
 
-**Rien en clair, jamais sur le support.** `encrypt_project` part de la source et enchaîne `tar | zstd | age` dans un tube, sans fichier intermédiaire ni sur la clé ni dans `TMP_DIR`. Passer par le miroir aurait été plus simple, mais toute copie lisible déposée sur une mémoire flash y reste récupérable après effacement : la répartition d'usure ne garantit pas la réécriture des mêmes cellules.
+**Rien en clair, jamais sur le support.** `encrypt_project` part de la source et enchaîne `tar | zstd | age` dans un tube, sans fichier intermédiaire ni sur la clé ni dans `TMP_DIR` — pas même la liste des fichiers, qui reste dans une variable, car un nom de fichier peut être une donnée personnelle. Passer par le miroir aurait été plus simple, mais toute copie lisible déposée sur une mémoire flash y reste récupérable après effacement : la répartition d'usure ne garantit pas la réécriture des mêmes cellules.
 
 **Une marque sans correspondance arrête tout.** Le script privilégie d'ordinaire la continuité : un projet en échec n'empêche pas les suivants. Ici c'est l'inverse, parce que l'erreur est irréversible : avec `@~/projets/etud-lste`, le glob `~/projets/*` enverrait le vrai projet en clair sur la clé, et un simple avertissement arriverait après la fuite. `check_encrypt_patterns` s'exécute donc avant la première écriture, sur la liste complète. Le même arrêt couvre un dossier sensible situé **dans** un projet listé : le motif ne correspond à aucun projet, le problème est signalé au lieu d'être ignoré.
 
 **Échec plutôt que dégradation.** `check_encryption` ne quitte pas : elle conserve le motif dans `CRYPT_ERROR`, et `encrypt_project` fait échouer chaque projet concerné. Les autres projets sont ainsi sauvegardés le soir où `age` manque, et les projets sensibles ne sont jamais rabattus sur le miroir.
 
-**`-C "$src" .` plutôt que le nom du répertoire.** Archiver `./etud-liste` depuis le parent donnerait un répertoire englobant à l'extraction, mais soumettrait ce nom aux exclusions : un projet appelé `build` ou `target` produirait une archive vide, sans la moindre erreur. `rsync`, avec `src/`, a le même comportement que `-C src .`.
+**`-C "$src"` plutôt que le nom du répertoire.** Archiver `./etud-liste` depuis le parent donnerait un répertoire englobant à l'extraction, mais soumettrait ce nom aux exclusions : un projet appelé `build` ou `target` produirait une archive vide, sans la moindre erreur. `rsync`, avec `src/`, a le même comportement que `-C src` : les noms de la liste sont relatifs à la racine du projet, qui n'est jamais soumise au filtre.
+
+**Réintégration : la première règle rsync qui correspond l'emporte.** Une ligne `+~/projets/diaporamas/vendor` devient, dans le filtre du projet, `+ /vendor` et `+ /vendor/***`, placées **avant** les artefacts exclus. Le `/` initial ancre la règle sur la racine du transfert, si bien que `app/vendor` reste exclu ; `***` admet le répertoire et tout ce qu'il contient, de sorte que le `dist/` de reveal.js passe avant que `dist` n'ait pu le refuser. Les deux règles sont nécessaires : `/x/***` seul ne retient pas un fichier désigné par une ligne `+`. Les jokers du chemin (`*`, `?`, `[`, `\`) sont échappés par `rsync_escape`, sans quoi un répertoire `a[1]` serait lu comme une classe de caractères.
+
+Le filtre est **réécrit pour chaque projet** (`build_filter`) : une exception valable pour `diaporamas` ne doit pas réintégrer le `vendor` des autres.
+
+**Seul le chemin désigné est réintégré, jamais ses parents.** Pour atteindre `dist/keep`, il faudrait rouvrir `dist`, et rsync réintégrerait alors tout ce qu'il contient d'autre : la sauvegarde grossirait sans que la ligne `+` ne l'ait annoncé. Le parent exclu est donc détecté par `resolve_includes` (`is_dev_artifact`, sur chaque composant du chemin sauf le dernier) et l'exception refusée avec un avertissement. Un parent *non* exclu n'a besoin d'aucune règle : rsync y descend de lui-même.
+
+**tar piloté par l'inventaire de rsync.** tar ne sait pas réintégrer un fichier que `--exclude` a écarté, alors que le filtre de rsync le sait. Plutôt que de maintenir deux moteurs de règles qui divergeraient un jour — ce que serait l'archive d'un projet `@` par rapport au miroir des autres —, `list_source_files` demande à rsync ce qu'un miroir contiendrait : une simulation (`--dry-run`) vers un répertoire vide, avec le même filtre, qui rend un nom par ligne. Cette liste alimente tar (`--no-recursion --verbatim-files-from --files-from=-`) par le tube. Un seul moteur décide de ce qui est sauvegardé.
+
+La solution envisagée d'abord était un volume en mémoire : recopier le projet avec rsync dans un `tmpfs` (`/dev/shm`), puis lancer `tar` sur cette copie. Elle fonctionne, mais elle a été écartée pour trois raisons :
+
+- elle recrée une **copie en clair complète** du projet, ce que le tube évite précisément ; en mémoire, certes, mais une mémoire que le **swap** peut vider sur disque (4 Gio de swap actifs sur cette machine) ;
+- elle occupe en RAM la taille entière du projet, alors que l'inventaire n'en occupe que les noms ;
+- elle double les entrées-sorties (lecture, écriture en mémoire, relecture) pour un résultat identique, et exige de nettoyer la copie sur chaque chemin de sortie, Ctrl+C compris.
+
+L'inventaire ne coûte qu'un parcours supplémentaire de l'arborescence, sans lire aucun contenu : pour les projets `@`, petits par construction, c'est négligeable.
+
+`.` ouvre la liste. Il archive le répertoire racine, comme `-C src .` auparavant, et garantit que la liste n'est jamais vide : un projet dont tout le contenu serait exclu produit une archive valide plutôt qu'un refus de tar.
+
+**`-8` (`--8-bit-output`) à l'inventaire.** Sans lui, avec `LC_ALL=C`, rsync remplace les octets non ASCII par des séquences `\#303\#251` : tar ne retrouverait plus `résumé.txt`. Les noms accentués, avec espaces, ou commençant par `-` passent (testé). Seuls les caractères de contrôle restent échappés — un retour à la ligne dans un nom devient `\#012` — et tar ne trouve alors pas le fichier : il rend 2, le projet passe en `ÉCHEC` et l'archive précédente est conservée. C'est voulu : un projet chiffré ne doit jamais partir amputé en silence.
 
 **Écriture dans un `.part`.** L'archive n'est renommée qu'une fois les trois commandes du tube terminées avec succès. Un échec ou un Ctrl+C laisse donc l'archive précédente intacte, alors qu'une redirection directe l'aurait tronquée dès l'ouverture.
 
@@ -427,7 +486,7 @@ Sous WSL, la cause est presque toujours un montage drvfs manuel sans `uid=`. Les
 
 **Liens morts : une seconde passe plutôt qu'un échec.** En mode `--copy-links` — celui qu'impose une clé exFAT — rsync veut recopier la cible de chaque lien symbolique. Si elle n'existe pas, il émet `symlink has no referent`, rend `23`, et le projet passerait en `PARTIEL`. Il fait pire : le message `IO error encountered -- skipping file deletion` signale qu'il a **abandonné la purge du miroir** pour ce projet, qui accumule dès lors les fichiers supprimés côté source sans que rien ne le dise.
 
-Or un lien mort ne contient aucune donnée. `sync_project` relit donc les lignes `symlink has no referent` du journal, en extrait les chemins, et relance la copie une seule fois en les excluant nommément (`--exclude=/chemin/relatif`, ancré sur la racine du transfert pour ne pas écarter les homonymes ailleurs dans l'arborescence). La seconde passe rétablit du même coup la purge. Le projet ressort `OK`, avec le nombre de liens ignorés dans la colonne `DÉTAIL` et une sévérité `1` — une remarque, pas un échec.
+Or un lien mort ne contient aucune donnée. `sync_project` relit donc les lignes `symlink has no referent` du journal, en extrait les chemins, et relance la copie une seule fois en les excluant nommément (`--exclude=/chemin/relatif`, ancré sur la racine du transfert pour ne pas écarter les homonymes ailleurs dans l'arborescence). Ces exclusions sont placées **avant** `--exclude-from` dans la ligne de commande : rsync retient la première règle qui correspond, et un lien mort situé dans un répertoire réintégré (`+`) serait sinon admis par le filtre avant que l'exclusion ne soit lue — la seconde passe échouerait alors comme la première, en code 23 (vérifié). La seconde passe rétablit du même coup la purge. Le projet ressort `OK`, avec le nombre de liens ignorés dans la colonne `DÉTAIL` et une sévérité `1` — une remarque, pas un échec.
 
 Le coût est nul dans le cas courant : la seconde passe n'a lieu que si des liens morts existent réellement. C'est ce qui a fait préférer cette approche à un pré-scan systématique par `find -xtype l`, qui aurait doublé le temps de parcours de chaque projet — douze secondes de plus pour `gclasse` sur un montage 9p, tous les soirs, pour un cas qui ne se présente presque jamais.
 
@@ -445,10 +504,10 @@ D'où le second chemin, celui qui porte réellement l'arrêt : `rsync` rend **20
 
 | Binaire | Version minimale | Ce qui l'impose |
 | ------- | ---------------- | --------------- |
-| `rsync` | 3.1 | `--info=progress2` (barre de progression consolidée) et `--delete-excluded` |
+| `rsync` | 3.1 | `--info=progress2` (barre de progression consolidée), `--delete-excluded`, et pour l'inventaire des projets `@` : `--dry-run`, `--8-bit-output`, `--out-format='%n'` |
 | `coreutils` | — | `numfmt`, `timeout`, `df --output`, `stat -c` |
 | `git` | 1.8 | `rev-parse --abbrev-ref --symbolic-full-name '@{u}'` |
-| `tar` (GNU) | — | motifs `--exclude` sur le nom de base, `--ignore-failed-read` ; `--zstd` (1.31) à la restauration |
+| `tar` (GNU) | 1.29 | `--verbatim-files-from` (un nom commençant par `-` reste un nom) avec `--no-recursion` et `--files-from=-` ; `--ignore-failed-read` pour `archive_project` ; `--zstd` (1.31) à la restauration. Testé en 1.35 |
 | `zstd` | 1.3 | `--long`, `-T0` |
 | `age` | 1.0 | `--recipients-file`, identité protégée par passphrase ; testé en 1.1.1 |
 
@@ -456,7 +515,7 @@ D'où le second chemin, celui qui porte réellement l'arrêt : `rsync` rend **20
 
 ### Points d'extension
 
-**Modifier la liste des exclusions.** Elle est déclarée en tête de script et alimente à la fois `rsync` (via `--exclude-from`) et `tar` :
+**Modifier la liste des exclusions.** Elle est déclarée en tête de script. `build_filter` en fait, pour chaque projet, le filtre de `rsync` (via `--exclude-from`), précédé des réintégrations `+` ; `tar` n'a pas de liste à lui, il ne lit que l'inventaire que rsync tire de ce même filtre :
 
 ```bash
 readonly -a DEV_EXCLUDES=(
@@ -465,6 +524,8 @@ readonly -a DEV_EXCLUDES=(
 ```
 
 Elle est volontairement identique à celle de `pack-project.sh` : toute modification devrait être répercutée dans les deux scripts, sous peine de voir une archive et un miroir du même projet diverger.
+
+**Réintégrer un répertoire pour tous les projets.** Une ligne `+` avec un glob suffit, sans toucher au script : `+~/projets/*/vendor`. Pour qu'un nom cesse d'être exclu partout, le retirer de `DEV_EXCLUDES` — au prix de le retrouver aussi dans les projets où il n'est qu'un dossier de dépendances.
 
 **Plafonner les suppressions.** Pour un filet supplémentaire contre un effacement massif côté source, ajouter dans `sync_project` :
 
@@ -507,5 +568,11 @@ L'empreinte serait à stocker à côté de l'archive, et non sur la machine : si
 - **`warn_clear_copies` est le seul signal d'un reste en clair.** `warn_orphans` ne voit pas ce miroir, puisque le projet figure dans la liste. Le script ne le supprime pas : ce serait la dernière copie si l'archive s'avérait inutilisable.
 - **`--dry-run` ne valide pas les clés publiques.** Il vérifie la présence d'`age` et du fichier, mais une clé mal formée n'est détectée qu'à la vraie passe, par `age` lui-même. Le contrôle est délégué à dessein : un format `age1…` analysé par le script ignorerait les autres types de destinataires.
 - **Un projet qui quitte `@` garde son archive dans `chiffre/`.** Elle n'est ni supprimée ni signalée : sans danger, mais elle ne sera plus mise à jour.
-- **`tar` code 1 est bénin**, comme `rsync` code 24 : un fichier a changé pendant sa lecture, et l'archive reste valide. Les codes 130 et 143 sont testés sur **chacune** des trois commandes du tube, le signal pouvant n'atteindre que l'une d'elles.
+- **`tar` code 1 est bénin**, comme `rsync` code 24 : un fichier a changé pendant sa lecture, et l'archive reste valide. Les codes 130 et 143 sont testés sur **chacun** des maillons — `tar`, `zstd`, `age` —, le signal pouvant n'atteindre que l'un d'eux, et le code 20 sur l'inventaire `rsync` qui précède, comme dans `sync_project`. Le premier maillon du tube (le `printf` qui nourrit `tar`) est ignoré : seul le code de l'inventaire compte, et il est relevé à part.
+- **Une ligne `+` lue par une version antérieure du script est ignorée, sans danger mais sans effet** (vérifié sur la version précédente). Un chemin littéral (`+~/projets/diaporamas/vendor`) est pris pour un projet nommé `vendor` : il ressort `ABSENT` en rouge et le code de sortie est `1`. Un glob (`+~/projets/*/vendor`) ne donne qu'un avertissement « Aucune correspondance », code `0`, et le répertoire reste exclu. Dans les deux cas aucune donnée ne part en clair, mais la sauvegarde est moins complète qu'annoncé. Déployer le script **avant** d'ajouter la ligne à la configuration d'une machine.
+- **Un chemin `+` ne peut pas contenir de joker littéral.** `*`, `?` et `[` y sont lus comme un glob, exactement comme dans une ligne de projet : un répertoire nommé `a[1]` ne s'écrit pas. Les jokers du chemin *relatif* qui sortent d'un glob, eux, sont échappés vers le filtre rsync.
+- **Le filtre d'un projet est un fichier de `TMP_DIR`**, réécrit à chaque tour par `build_filter` : ne pas le construire une seule fois avant la boucle, ce qui réintégrerait les exceptions d'un projet dans tous les autres. Il ne contient que des chemins réintégrés et la liste d'artefacts, jamais le contenu d'un projet.
+- **La liste de fichiers d'un projet `@` ne doit jamais être écrite dans un fichier**, même temporaire : elle reste dans une variable, transmise à `tar` par le tube. Un nom de fichier peut être une donnée personnelle, et `TMP_DIR` n'est pas chiffré.
+- **Un nom de fichier avec un caractère de contrôle fait échouer un projet `@`** (voir *Détail des choix techniques*). Renommer le fichier, ou l'exclure par une ligne `!` du projet entier : il n'existe pas d'exclusion de fichier isolé.
+- **Une exception sous un répertoire exclu est refusée**, pas contournée. Pour sauvegarder `dist/keep`, il faudrait réintégrer `dist` lui-même, avec tout son contenu.
 - **Pour tester une interruption depuis un script**, activer `set -m` : sans contrôle de tâches, une tâche de fond démarre avec SIGINT ignoré, de façon héritée et non rattrapable par un `trap`. Le signal semble alors sans effet, et l'on croit à tort à un défaut du script.

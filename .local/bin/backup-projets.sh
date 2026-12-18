@@ -21,6 +21,12 @@
 #     copie directement ouvrable : sur le poste de la classe, les fichiers se
 #     lisent sans rien décompresser.
 #
+#     Une exclusion peut être levée pour un répertoire précis d'un projet :
+#     une ligne « + » de la configuration le réintègre avec tout son contenu.
+#     C'est le cas d'un vendor/ qui n'est pas le dossier de dépendances d'un
+#     gestionnaire de paquets mais du code tiers embarqué, indispensable au
+#     projet (reveal.js, par exemple, dont le dist/ est lui aussi réintégré).
+#
 #     Chaque projet est en outre inspecté côté Git — sans aucun accès réseau —
 #     pour signaler ce qui n'a pas été publié. Cette information est
 #     consultative : un projet non poussé est sauvegardé normalement, c'est
@@ -65,6 +71,7 @@
 #         /mnt/f/_Obsidian/quatro|quatro-win   nom explicite sur la clé
 #         !~/projets/gclasse-quartz        exclusion (motif glob)
 #         @~/projets/etud-liste            chiffrement (motif glob)
+#         +~/projets/diaporamas/vendor     réintégration (motif glob)
 #
 #     Le nom du répertoire sur la clé est le nom de base du projet, sauf
 #     mention après une barre verticale. Les exclusions « ! » et les marques
@@ -73,6 +80,16 @@
 #     « @ » ne liste pas le projet : si aucun projet ne lui correspond, le
 #     script s'arrête avant toute copie, car une faute de frappe laisserait
 #     partir en clair le projet que la ligne devait protéger.
+#
+#     Une ligne « + » désigne un répertoire (ou un fichier) situé dans un
+#     projet, à sauvegarder malgré la liste d'artefacts écartés. Il est repris
+#     avec tout son contenu, y compris les sous-répertoires que cette liste
+#     écarte d'ordinaire (node_modules, dist…). Elle ne liste pas le projet et
+#     ne vaut que pour la racine qu'elle désigne : un app/vendor homonyme reste
+#     exclu. Elle vaut aussi pour un projet « @ ». Une exception sans projet,
+#     sans correspondance, ou sous un répertoire lui-même exclu (dist/x), est
+#     signalée sans rien bloquer : le pire est un répertoire absent de la clé,
+#     et non une fuite.
 #
 # OPTIONS
 #     -c, --config FICHIER  Liste des projets (défaut :
@@ -166,9 +183,11 @@ readonly STATE_WIDTH=10
 # volume réellement nécessaire dépend du différentiel, inconnu avant rsync.
 readonly LOW_SPACE_BYTES=$(( 2 * 1024 * 1024 * 1024 ))
 
-# Artefacts d'environnement de développement, jamais recopiés. Liste alignée
-# sur pack-project.sh : un motif sans « / » désigne le nom de base, à
-# n'importe quelle profondeur, aussi bien pour rsync que pour tar.
+# Artefacts d'environnement de développement, jamais recopiés, sauf
+# réintégration par une ligne « + » de la configuration. Liste alignée sur
+# pack-project.sh : un motif sans « / » désigne le nom de base, à n'importe
+# quelle profondeur. Elle sert de filtre à rsync, y compris pour dresser la
+# liste des fichiers d'une archive chiffrée (voir list_source_files).
 readonly -a DEV_EXCLUDES=(
     # Python
     ".venv" "venv" "env" ".env" "__pycache__" ".mypy_cache"
@@ -284,6 +303,7 @@ check_deps() {
 # Configuration
 # -----------------------------------------------------------------------------
 declare -a SPEC_PATH=() SPEC_LABEL=() EXCLUDE_PATTERNS=() ENCRYPT_PATTERNS=()
+declare -a INCLUDE_PATTERNS=()
 
 # Développe un « ~ » de tête. Volontairement limité à ce seul cas : évaluer
 # la ligne (eval, guillemets) exposerait le fichier de configuration à une
@@ -324,6 +344,11 @@ load_config() {
 
         if [[ "$line" == '@'* ]]; then
             ENCRYPT_PATTERNS+=("$(expand_tilde "$(trim "${line#@}")")")
+            continue
+        fi
+
+        if [[ "$line" == '+'* ]]; then
+            INCLUDE_PATTERNS+=("$(expand_tilde "$(trim "${line#+}")")")
             continue
         fi
 
@@ -384,6 +409,82 @@ check_encrypt_patterns() {
         is_excluded "$pattern" && continue
         usage_error "Marque de chiffrement sans projet correspondant : « @${pattern} ». Rien n'a été copié."
     done
+}
+
+# Développe un glob en un élément par correspondance, espaces compris : l'IFS
+# vide interdit le découpage en mots sans empêcher le développement de nom de
+# chemin. Local à cette fonction pour ne pas déteindre sur l'appelant ; le
+# résultat est rendu dans GLOB_RESULT (nullglob doit être actif chez l'appelant).
+declare -a GLOB_RESULT=()
+glob_expand() {
+    local IFS=
+    GLOB_RESULT=( $1 )
+}
+
+# Vrai si le nom correspond à l'un des artefacts de DEV_EXCLUDES.
+is_dev_artifact() {
+    local name="$1" pattern
+    for pattern in "${DEV_EXCLUDES[@]}"; do
+        [[ "$name" == $pattern ]] && return 0
+    done
+    return 1
+}
+
+# Les chemins « + », réellement existants et rangés par projet au moment de
+# bâtir le filtre. Calculés une fois pour toutes les passes.
+declare -a INCLUDE_PATHS=()
+
+# Développe les motifs « + » puis vérifie que chacun tombe dans un projet.
+# Un chemin hors de tout projet n'aurait aucun effet : on le dit, plutôt que
+# de laisser croire à une exception active. Simple avertissement, contrairement
+# à « @ » : la faute de frappe coûte ici un répertoire absent de la clé, qui se
+# voit à chaque passe, et non une fuite en clair que rien ne rattrape.
+#
+# Un parent exclu rend l'exception inopérante : rsync n'entre jamais dans un
+# répertoire écarté, et le rouvrir réintégrerait tout ce qu'il contient, pas
+# seulement le chemin voulu. Mieux vaut le refuser, bruyamment, que de
+# sauvegarder plus (ou moins) que ce que la ligne annonce.
+resolve_includes() {
+    local pattern path proj candidate rel part
+    local -a parts
+
+    shopt -s nullglob
+    for pattern in ${INCLUDE_PATTERNS[@]+"${INCLUDE_PATTERNS[@]}"}; do
+        while [[ "$pattern" == */ ]]; do pattern="${pattern%/}"; done
+
+        if [[ "$pattern" == *[*?[]* ]]; then
+            glob_expand "$pattern"
+            (( ${#GLOB_RESULT[@]} > 0 )) || { warn "Aucune correspondance pour « +${pattern} »."; continue; }
+        else
+            GLOB_RESULT=("$pattern")
+            [[ -e "$pattern" ]] || { warn "« +${pattern} » est introuvable : sans effet."; continue; }
+        fi
+
+        for path in "${GLOB_RESULT[@]}"; do
+            proj=""
+            for candidate in ${PROJ_PATH[@]+"${PROJ_PATH[@]}"}; do
+                [[ "$path" == "${candidate}/"* ]] && { proj="$candidate"; break; }
+            done
+            if [[ -z "$proj" ]]; then
+                warn "« +${path} » n'est dans aucun projet listé : sans effet."
+                continue
+            fi
+
+            # Tous les composants sauf le dernier : le chemin réintégré
+            # lui-même peut très bien s'appeler « vendor » ou « dist ».
+            rel="${path#"${proj}"/}"
+            IFS=/ read -ra parts <<< "$rel"
+            for part in "${parts[@]:0:${#parts[@]}-1}"; do
+                if is_dev_artifact "$part"; then
+                    warn "« +${path} » est sous « ${part} », lui-même exclu : sans effet."
+                    continue 2
+                fi
+            done
+
+            INCLUDE_PATHS+=("$path")
+        done
+    done
+    shopt -u nullglob
 }
 
 matches_only() {
@@ -472,8 +573,10 @@ resolve_projects() {
     shopt -u nullglob
 
     # Avant --only : la marque se vérifie sur toute la liste, sans quoi une
-    # passe ciblée sur un autre projet la signalerait à tort.
+    # passe ciblée sur un autre projet la signalerait à tort. Même raison
+    # pour les réintégrations « + ».
     check_encrypt_patterns
+    resolve_includes
 
     # Filtrage --only après résolution, pour que le motif porte sur le nom
     # tel qu'il apparaîtra sur la clé.
@@ -771,7 +874,8 @@ git_state() {
 # -----------------------------------------------------------------------------
 # Synchronisation
 # -----------------------------------------------------------------------------
-EXCLUDE_FILE=""
+FILTER_FILE=""
+FILTER_INCLUDED=""
 RSYNC_LOG=""
 TMP_DIR=""
 
@@ -783,10 +887,48 @@ cleanup() {
 
 setup_workdir() {
     TMP_DIR="$(mktemp -d)"
-
-    EXCLUDE_FILE="${TMP_DIR}/excludes"
-    printf '%s\n' "${DEV_EXCLUDES[@]}" > "$EXCLUDE_FILE"
     RSYNC_LOG="${TMP_DIR}/rsync.log"
+}
+
+# Échappe les jokers de rsync dans un chemin : sans cela, un répertoire nommé
+# « a[1] » serait lu comme une classe de caractères, et « * » comme un joker.
+rsync_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\*/\\*}"
+    s="${s//\?/\\?}"
+    s="${s//\[/\\[}"
+    printf '%s' "$s"
+}
+
+# Écrit dans FILTER_FILE le filtre rsync du projet : d'abord les
+# réintégrations « + » qui le concernent, puis les artefacts exclus. rsync
+# retient la PREMIÈRE règle qui correspond, c'est tout l'objet de cet ordre :
+# « + /vendor/*** » admet vendor et tout ce qu'il contient, dist/ compris,
+# avant que « dist » ou « node_modules » n'aient l'occasion de le refuser.
+#
+# Le filtre est propre au projet et réécrit à chaque tour : une exception
+# valable pour diaporamas ne doit pas réintégrer le vendor d'un autre projet.
+# Ancré par « / » sur la racine du transfert, il laisse app/vendor exclu.
+build_filter() {
+    local src="$1" inc rel esc
+
+    FILTER_FILE="${TMP_DIR}/filtre"
+    FILTER_INCLUDED=""
+
+    {
+        for inc in ${INCLUDE_PATHS[@]+"${INCLUDE_PATHS[@]}"}; do
+            [[ "$inc" == "${src}/"* ]] || continue
+            rel="${inc#"${src}"/}"
+            esc="/$(rsync_escape "$rel")"
+            FILTER_INCLUDED+="${FILTER_INCLUDED:+, }${rel}"
+            # Deux règles : « /x » admet un fichier ou le répertoire lui-même,
+            # « /x/*** » tout ce qu'il contient. « /x/*** » seul ne retiendrait
+            # pas un fichier désigné par une ligne « + ».
+            printf '+ %s\n+ %s/***\n' "$esc" "$esc"
+        done
+        printf '%s\n' "${DEV_EXCLUDES[@]}"
+    } > "$FILTER_FILE"
 }
 
 # Résultat de la dernière synchronisation (globaux : bash ne rend qu'un entier).
@@ -848,7 +990,7 @@ sync_project() {
     local -a opts=(
         --recursive
         --delete --delete-excluded
-        --exclude-from="$EXCLUDE_FILE"
+        --exclude-from="$FILTER_FILE"
         --stats
     )
 
@@ -899,12 +1041,19 @@ sync_project() {
         if (( ${#broken[@]} > 0 )); then
             broken_count=${#broken[@]}
             local b rel
+            local -a skip=()
             for b in "${broken[@]}"; do
                 # Motif ancré sur la racine du transfert : « /a/b/lien »
                 # désigne ce lien précis, et non tout fichier de même nom.
                 rel="${b#"${src}"/}"
-                opts+=(--exclude="/${rel}")
+                skip+=(--exclude="/${rel}")
             done
+            # EN TÊTE des options, et non à la suite : rsync retient la
+            # première règle qui correspond. Un lien mort situé dans un
+            # répertoire réintégré (« + ») serait sinon admis par le filtre
+            # avant que cette exclusion ne soit lue, et la seconde passe
+            # échouerait comme la première.
+            opts=("${skip[@]}" "${opts[@]}")
             [[ "$QUIET" == "no" ]] && warn "${broken_count} lien(s) symbolique(s) cassé(s) — seconde passe sans eux."
             run_rsync "$src" "$dst" "${opts[@]}"
             rc=$RSYNC_RC
@@ -999,6 +1148,28 @@ first_rsync_error() {
     printf '%s' "${msg:-cause inconnue, voir la sortie ci-dessus}"
 }
 
+# Liste ce que le miroir contiendrait : une ligne par fichier, lien ou
+# répertoire retenu par le filtre du projet, relatif à la racine. Sert de
+# liste d'entrée à tar pour les projets « @ ».
+#
+# rsync joue ici les éclaireurs : une simulation vers un répertoire vide, sans
+# rien copier ni rien écrire. tar ne sait pas réintégrer un fichier que
+# --exclude a écarté, alors que le filtre de rsync le sait ; plutôt que de
+# maintenir deux moteurs de règles qui divergeraient un jour, un seul décide
+# de ce qui est sauvegardé, pour le miroir comme pour l'archive chiffrée.
+#
+# -8 : sans lui, rsync remplace les octets non ASCII par des « \#303 », et
+# tar ne retrouverait plus « é » dans « résumé.txt ». Un nom contenant un
+# caractère de contrôle (un retour à la ligne) reste échappé de la sorte :
+# tar ne le trouvera pas et échouera, ce qui est voulu, le projet ne partant
+# jamais amputé en silence.
+list_source_files() {
+    local src="$1" empty="${TMP_DIR}/vide"
+    mkdir -p "$empty"
+    LC_ALL=C rsync --recursive --links --dry-run --8-bit-output \
+        --exclude-from="$FILTER_FILE" --out-format='%n' "${src}/" "${empty}/"
+}
+
 # -----------------------------------------------------------------------------
 # Chiffrement (projets marqués « @ »)
 # -----------------------------------------------------------------------------
@@ -1075,38 +1246,60 @@ encrypt_project() {
     : > "$log"
     CURRENT_PART="$part"
 
-    # « -C src . » archive le contenu, comme rsync avec « src/ ». Nommer le
-    # répertoire le soumettrait aux exclusions : un projet appelé « build »
-    # donnerait une archive vide, sans la moindre erreur.
+    # La liste des fichiers retenus vient de rsync (voir list_source_files),
+    # gardée dans une variable : un fichier, même temporaire, déposerait dans
+    # TMP_DIR les noms des fichiers d'un projet à données personnelles. Elle
+    # est ensuite transmise à tar par le tube, qui ne matérialise toujours rien.
+    #
+    # « . » ouvre la liste : le répertoire racine est archivé comme avec
+    # « -C src . », et la liste n'est jamais vide, un projet dont tout le
+    # contenu est exclu donnant une archive valide plutôt qu'un refus de tar.
+    # --no-recursion, parce que rsync a déjà énuméré chaque répertoire et son
+    # contenu : sans lui, tar redescendrait dans les répertoires exclus.
+    # --verbatim-files-from : un nom commençant par « - » reste un nom.
+    local list="" list_rc=0
     set +e
-    tar --create --file=- --exclude-from="$EXCLUDE_FILE" -C "$src" . 2>>"$log" \
-        | zstd -q -T0 "-${ZSTD_LEVEL}" --long 2>>"$log" \
-        | age --encrypt --recipients-file "$RECIPIENTS" 2>>"$log" > "$part"
-    local -a rcs=("${PIPESTATUS[@]}")
+    list="$(list_source_files "$src" 2>>"$log")"
+    list_rc=$?
+    local -a rcs=("$list_rc" 0 0 0)
+    # rsync 24 : un fichier a disparu pendant l'inventaire, sans conséquence.
+    if (( list_rc == 0 || list_rc == 24 )); then
+        { printf '.\n'; [[ -z "$list" ]] || printf '%s\n' "$list"; } \
+            | tar --create --file=- --no-recursion --verbatim-files-from \
+                  -C "$src" --files-from=- 2>>"$log" \
+            | zstd -q -T0 "-${ZSTD_LEVEL}" --long 2>>"$log" \
+            | age --encrypt --recipients-file "$RECIPIENTS" 2>>"$log" > "$part"
+        # Le premier maillon n'est que le « printf » : seul l'inventaire compte.
+        rcs=("$list_rc" "${PIPESTATUS[@]:1}")
+    fi
     set -e
 
-    local tar_rc=${rcs[0]} zstd_rc=${rcs[1]} age_rc=${rcs[2]} rc
+    local tar_rc=${rcs[1]} zstd_rc=${rcs[2]} age_rc=${rcs[3]} rc interrupted="no"
 
+    # rsync rend 20 quand il a reçu SIGINT ; les autres maillons, 128+signal.
+    (( list_rc == 20 )) && interrupted="yes"
     for rc in "${rcs[@]}"; do
-        if (( rc == 130 || rc == 143 )); then
-            rm -f "$part"
-            CURRENT_PART=""
-            CUR_STATE="INTERROMPU"; CUR_COLOR="$RED"; CUR_SEV=2
-            CUR_DETAIL="chiffrement interrompu — ${previous}"
-            INTERRUPTED="yes"
-            return 1
-        fi
+        (( rc == 130 || rc == 143 )) && interrupted="yes"
     done
+    if [[ "$interrupted" == "yes" ]]; then
+        rm -f "$part"
+        CURRENT_PART=""
+        CUR_STATE="INTERROMPU"; CUR_COLOR="$RED"; CUR_SEV=2
+        CUR_DETAIL="chiffrement interrompu — ${previous}"
+        INTERRUPTED="yes"
+        return 1
+    fi
 
     # tar rend 1 si un fichier change pendant sa lecture : l'archive reste
     # valide. Le journal n'est montré qu'à l'écran : il peut citer des noms de
     # fichiers, qui n'ont rien à faire dans le rapport déposé en clair sur la clé.
-    if (( tar_rc > 1 || zstd_rc != 0 || age_rc != 0 )) || ! mv -f "$part" "$archive"; then
+    if (( (list_rc != 0 && list_rc != 24) || tar_rc > 1 || zstd_rc != 0 || age_rc != 0 )) \
+            || ! mv -f "$part" "$archive"; then
         rm -f "$part"
         CURRENT_PART=""
         [[ "$QUIET" == "no" ]] && cat "$log" >&2
         CUR_STATE="ÉCHEC"; CUR_COLOR="$RED"; CUR_SEV=2
-        CUR_DETAIL="tar ${tar_rc}, zstd ${zstd_rc}, age ${age_rc} — ${previous}"
+        CUR_DETAIL="rsync ${list_rc}, tar ${tar_rc}, zstd ${zstd_rc}, age ${age_rc} — ${previous}"
         return 1
     fi
     CURRENT_PART=""
@@ -1432,6 +1625,10 @@ main() {
         [[ "$QUIET" == "no" ]] && info "${BOLD}${label}${RESET}  ←  ${src}"
 
         git_state "$src"
+        build_filter "$src"
+        if [[ "$QUIET" == "no" && -n "$FILTER_INCLUDED" ]]; then
+            info "Réintégré     : ${FILTER_INCLUDED}"
+        fi
 
         # « || true » : sync_project rend 1 sur incident, ce qui sous set -e
         # interromprait la sauvegarde des projets suivants — exactement ce
