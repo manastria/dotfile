@@ -21,7 +21,7 @@ Dispositions fournies (dans `~/.config/zsh-layouts/`) :
 | Disposition | Alias         | Session   | Fenêtres                                          |
 | ----------- | ------------- | --------- | ------------------------------------------------- |
 | `projets`   | `zsh-projets` | `projets` | 1 `projets` → `~/projets`                         |
-| `cours`     | `zsh-cours`   | `cours`   | 1 `astro` → `~/projets/cours_astro`, 2 `projets` → `~/projets` ; `default` → `~/projets` |
+| `cours`     | `zsh-cours`   | `cours`   | 1 `astro` → `~/projets/cours_astro`, 2 `projets` → `~/projets` ; pas de `default` (nouvelles fenêtres dans `~/projets/cours_astro`) |
 
 La première fenêtre du fichier est celle affichée à l'arrivée dans la session. Le répertoire des fenêtres ouvertes ensuite à la main (`prefix c`) est celui de la directive `default` ; sans elle, c'est celui de la première fenêtre.
 
@@ -38,7 +38,7 @@ Il se distingue de ses voisins :
 
 ```
 # ~/.config/zsh-layouts/cours.conf
-default|~/projets
+# default|~/projets/cours_astro
 1|astro|~/projets/cours_astro
 2|projets|~/projets
 ```
