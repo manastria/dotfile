@@ -29,11 +29,17 @@
 #     dans un dossier temporaire Windows, supprimé en fin de script.
 #
 #     Avec --fusion NOM, les .docx ne donnent plus un PDF chacun mais un seul :
-#     NOM.pdf (et NOM-2p.pdf), les documents étant mis bout à bout (pdfunite)
-#     dans l'ordre de la ligne de commande. Avec un joker (*.docx), c'est le
+#     NOM.pdf (et NOM-2p.pdf), les documents étant mis bout à bout (qpdf)
+#     dans l'ordre de la ligne de commande. Un fichier .pdf est alors accepté
+#     aussi, repris sans conversion. Avec un joker (*.docx), c'est le
 #     shell qui développe la liste par ordre alphabétique (selon la locale).
 #     Aucun FICHIER.pdf individuel n'est écrit. Si un seul .docx échoue,
 #     rien n'est produit : un PDF auquel il manquerait un chapitre trompe.
+#
+#     Word donne aux polices réduites des noms (« BCDEEE+FiraSans-Regular ») qui
+#     se répètent d'un document à l'autre pour des caractères différents. Dans un
+#     PDF fusionné, chacune reçoit un nom unique, comme l'exige la norme : sans
+#     cela, une photocopieuse peut prendre une police pour l'autre.
 #
 #     Sans autre précaution, un document de pages impaires partage sa dernière
 #     feuille (du PDF 2 pages par feuille, ou en recto verso) avec le début du
@@ -43,7 +49,8 @@
 #     pour que NOM.pdf et NOM-2p.pdf gardent la même pagination.
 #
 # OPTIONS
-#     FICHIER.docx...   Un ou plusieurs fichiers à convertir (obligatoire).
+#     FICHIER.docx...   Un ou plusieurs fichiers à convertir (obligatoire) ; avec
+#                       --fusion, des .pdf aussi.
 #     --out DOSSIER     Dossier de sortie, créé si besoin (défaut : celui de
 #                       chaque .docx ; avec --fusion, celui du premier .docx).
 #     --sans-2p         Ne produire que le PDF simple (pas de -2p).
@@ -85,7 +92,8 @@
 #     1   Erreur d'exécution : outil manquant, ou échec d'au moins une conversion
 #         (avec --fusion : échec de la conversion d'un .docx ou de la fusion).
 #     2   Erreur d'usage : aucun fichier, option inconnue, NOM de --fusion
-#         invalide, --feuille-par-doc sans --fusion, fichier .docx introuvable.
+#         invalide, --feuille-par-doc sans --fusion, .pdf en entrée sans --fusion,
+#         fichier introuvable.
 set -euo pipefail
 
 # -----------------------------------------------------------------------------
@@ -163,7 +171,11 @@ parse_args() {
 validate_inputs() {
     local f
     for f in "${INPUTS[@]}"; do
-        [[ -f "$f" && "$f" == *.docx ]] || usage_error "Fichier .docx introuvable : $f"
+        if [[ -f "$f" && "$f" == *.pdf ]]; then
+            [[ -n "$FUSION" ]] || usage_error "Un .pdf en entrée demande --fusion : $f"
+        else
+            [[ -f "$f" && "$f" == *.docx ]] || usage_error "Fichier .docx introuvable : $f"
+        fi
     done
 }
 
@@ -171,12 +183,13 @@ check_tools() {
     command -v wslpath >/dev/null 2>&1 || die "'wslpath' introuvable : ce script s'exécute sous WSL."
     command -v pdfinfo >/dev/null 2>&1 || die "'pdfinfo' introuvable (paquet poppler-utils)."
     if [[ -n "$FUSION" ]]; then
-        command -v pdfunite >/dev/null 2>&1 || die "'pdfunite' introuvable (paquet poppler-utils)."
+        command -v qpdf >/dev/null 2>&1 || die "'qpdf' introuvable (paquet qpdf)."
+        command -v python3 >/dev/null 2>&1 || die "'python3' introuvable."
     fi
     if [[ $DEUX_PAGES -eq 1 ]]; then
         command -v pdfjam >/dev/null 2>&1 || die "'pdfjam' introuvable (paquet texlive-extra-utils)."
     fi
-    if [[ "$MOTEUR" == "word" ]]; then
+    if [[ "$MOTEUR" == "word" && "${INPUTS[*]}" == *.docx* ]]; then
         command -v powershell.exe >/dev/null 2>&1 || die "'powershell.exe' introuvable : Word se pilote depuis Windows."
     fi
 }
@@ -290,14 +303,54 @@ imposer_2p() {  # $1 = PDF source ; produit son jumeau « -2p.pdf » à côté
     success "${out} (${feuilles} feuille(s) A4 paysage)"
 }
 
+assembler() {  # $1 = PDF à écrire, puis les PDF à mettre bout à bout
+    local out="$1"
+    shift
+    # Les pages sont recopiées telles quelles. Sans flux d'objets : table xref classique, lue par
+    # les imprimantes les plus anciennes. (pdfunite produisait une table abîmée avec les PDF de Word.)
+    qpdf --warning-exit-0 --empty --object-streams=disable --pages "$@" -- "$out"
+}
+
+# Même longueur pour la nouvelle étiquette : les positions notées dans le PDF restent justes.
+etiqueter_polices() {  # PDF sans flux d'objets, modifiés sur place
+    python3 -I - "$@" <<'PY'
+import re, sys
+
+motif = re.compile(rb'(/(?:BaseFont|FontName)\s*/)([A-Z]{6})\+')
+n = 0
+for chemin in sys.argv[1:]:
+    etiquettes = {}  # ancienne → nouvelle, propre à ce document
+
+    def neuve(m):
+        global n
+        if m[2] not in etiquettes:
+            n += 1
+            etiquettes[m[2]] = bytes(65 + (n // 26 ** i) % 26 for i in range(5, -1, -1))
+        return m[1] + etiquettes[m[2]] + b'+'
+
+    with open(chemin, 'rb') as f:
+        contenu = f.read()
+    with open(chemin, 'wb') as f:
+        f.write(motif.sub(neuve, contenu))
+PY
+}
+
 ajouter_page_blanche() {  # $1 = PDF, modifié sur place
     local pdf="$1" w h
-    # Sans --papersize, pdfjam impose son papier par défaut (A4) et redimensionnerait les pages du
-    # document. La taille est relue dans le PDF (« 595.276 x 841.89 pts (A4) ») ; l'unité est bp
-    # (point PDF, 1/72") et non pt, qui vaut 1/72,27" en LaTeX et donnerait 609,7 au lieu de 612.
+    # La page blanche reprend la taille de la première page du document
+    # (« 595.276 x 841.89 pts (A4) » dans pdfinfo).
     read -r w _ h _ <<<"$(pdf_field "$pdf" "Page size")"
-    # '1-' = toutes les pages, '{}' = une page blanche (syntaxe de pdfpages)
-    pdfjam --quiet "$pdf" '1-,{}' --papersize "{${w}bp,${h}bp}" --outfile "$pdf"
+    # Un PDF d'une page sans contenu, décrit en JSON : qpdf en calcule la structure.
+    cat >"$TMP/blanche.json" <<JSON
+{"qpdf": [{"jsonversion": 2, "pdfversion": "1.5"}, {
+  "obj:1 0 R": {"value": {"/Type": "/Catalog", "/Pages": "2 0 R"}},
+  "obj:2 0 R": {"value": {"/Type": "/Pages", "/Kids": ["3 0 R"], "/Count": 1}},
+  "obj:3 0 R": {"value": {"/Type": "/Page", "/Parent": "2 0 R", "/MediaBox": [0, 0, $w, $h], "/Resources": {}}},
+  "trailer": {"value": {"/Root": "1 0 R"}}}]}
+JSON
+    qpdf --json-input "$TMP/blanche.json" "$TMP/blanche.pdf" \
+        && assembler "$TMP/avec-blanche.pdf" "$pdf" "$TMP/blanche.pdf" \
+        && mv "$TMP/avec-blanche.pdf" "$pdf"
 }
 
 # -----------------------------------------------------------------------------
@@ -326,34 +379,48 @@ convert_all() {
 # Mode --fusion : un seul PDF pour tous les .docx
 # -----------------------------------------------------------------------------
 fusionner_tout() {
-    local parts=() part dest out f i=0 pages blanches=0 detail_pages
-    # Le dossier par défaut est celui du premier .docx, puisqu'il n'y a qu'un seul résultat
+    local parts=() part source dest out f i=0 pages blanches=0 detail_pages
+    # Le dossier par défaut est celui du premier fichier, puisqu'il n'y a qu'un seul résultat
     dest="$(dossier_sortie "$(realpath "${INPUTS[0]}")")"
     out="$dest/$FUSION.pdf"
 
-    # Les PDF intermédiaires restent dans $TMP, numérotés pour que l'ordre de
-    # pdfunite soit celui de INPUTS (ordre de la ligne de commande, ou ordre
-    # alphabétique du shell pour un joker).
+    # Les PDF intermédiaires restent dans $TMP, numérotés dans l'ordre de INPUTS (ordre de la
+    # ligne de commande, ou ordre alphabétique du shell pour un joker).
     for f in "${INPUTS[@]}"; do
         i=$((i + 1))
         part="$TMP/partie-$(printf '%03d' "$i").pdf"
+        source="$(realpath "$f")"
+        # « *.pdf » reprendrait le résultat du lancement précédent : le document serait doublé
+        [[ "$source" != "$out" ]] || die "Fusion annulée : $(basename "$f") est le PDF à produire."
         # Échec = arrêt immédiat : un PDF fusionné incomplet est pire que pas de PDF
-        docx_to_pdf "$(realpath "$f")" "$part" "$(basename "$f")" \
-            || die "Fusion annulée : $(basename "$f") n'a pas pu être converti."
-        # Page blanche après un document de pages impaires pour que le suivant commence sur une
-        # nouvelle feuille ; inutile après le dernier, qui n'a pas de suivant.
-        if [[ $FEUILLE_PAR_DOC -eq 1 && $i -lt ${#INPUTS[@]} ]] && (( $(pdf_field "$part" Pages) % 2 )); then
-            ajouter_page_blanche "$part" \
-                || die "Fusion annulée : page blanche impossible après $(basename "$f")."
-            blanches=$((blanches + 1))
-            info "Page blanche ajoutée après $(basename "$f") (nombre de pages impair)."
+        if [[ "$f" == *.docx ]]; then
+            docx_to_pdf "$source" "$TMP/brut.pdf" "$(basename "$f")" \
+                || die "Fusion annulée : $(basename "$f") n'a pas pu être converti."
+            source="$TMP/brut.pdf"
         fi
+        # Flux d'objets défaits : les noms de polices deviennent lisibles pour etiqueter_polices
+        qpdf --warning-exit-0 --object-streams=disable "$source" "$part" \
+            || die "Fusion annulée : $(basename "$f") est illisible."
         parts+=("$part")
     done
 
+    etiqueter_polices "${parts[@]}" || die "Fusion annulée : noms de polices non corrigés."
+
+    # Page blanche après un document de pages impaires pour que le suivant commence sur une
+    # nouvelle feuille ; inutile après le dernier, qui n'a pas de suivant.
+    if [[ $FEUILLE_PAR_DOC -eq 1 ]]; then
+        for ((i = 0; i < ${#parts[@]} - 1; i++)); do
+            (( $(pdf_field "${parts[i]}" Pages) % 2 )) || continue
+            ajouter_page_blanche "${parts[i]}" \
+                || die "Fusion annulée : page blanche impossible après $(basename "${INPUTS[i]}")."
+            blanches=$((blanches + 1))
+            info "Page blanche ajoutée après $(basename "${INPUTS[i]}") (nombre de pages impair)."
+        done
+    fi
+
     info "Fusion de ${#parts[@]} PDF dans ${BOLD}${FUSION}.pdf${RESET}"
-    # Écrit dans $TMP puis installé : un échec de pdfunite n'écrase pas un ancien résultat
-    pdfunite "${parts[@]}" "$TMP/fusion.pdf" || die "pdfunite a échoué."
+    # Écrit dans $TMP puis installé : un échec de qpdf n'écrase pas un ancien résultat
+    assembler "$TMP/fusion.pdf" "${parts[@]}" || die "qpdf a échoué."
     install -m 0644 "$TMP/fusion.pdf" "$out"
     pages="$(pdf_field "$out" Pages)"
     detail_pages="${pages} page(s)"
